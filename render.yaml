@@ -1,0 +1,31 @@
+# Render Blueprint: deploys the CampusConnect API (Express + Socket.IO).
+# Click "New → Blueprint" on render.com and pick this repo.
+# Secrets marked `sync: false` are asked for in the Render dashboard; they are never stored in git.
+services:
+  - type: web
+    name: campusconnect-api
+    runtime: node
+    plan: free
+    rootDir: server
+    buildCommand: npm ci --omit=dev
+    startCommand: node index.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: MONGODB_URI
+        sync: false # MongoDB Atlas connection string
+      - key: CLERK_PUBLISHABLE_KEY
+        sync: false
+      - key: CLERK_SECRET_KEY
+        sync: false
+      - key: CLIENT_ORIGIN
+        sync: false # your Vercel URL, e.g. https://campusconnect.vercel.app
+      - key: APP_URL
+        sync: false # same as CLIENT_ORIGIN (used for links in emails)
+      - key: SUPER_ADMIN_EMAILS
+        sync: false # your sign-in email -> platform owner
+      - key: RESEND_API_KEY
+        sync: false # optional: real emails
