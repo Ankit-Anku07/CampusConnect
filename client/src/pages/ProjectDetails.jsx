@@ -34,8 +34,11 @@ import SkillBadges from "../components/SkillBadges.jsx";
 import ConfirmModal from "../components/ConfirmModal.jsx";
 import KanbanBoard from "../components/KanbanBoard.jsx";
 import TaskModal from "../components/TaskModal.jsx";
+import MentionInput, { MentionText, encodeMentions } from "../components/MentionInput.jsx";
 import { getSkillMatch } from "../utils/skillMatch.js";
 import { getSocket } from "../socket.js";
+import { safeUrl } from "../utils/safeUrl.js";
+import ProjectGrowthPanel, { InvitationBanner } from "../components/ProjectGrowthPanel.jsx";
 
 const TABS = [
   { id: "overview", label: "Overview", icon: FolderKanban },
@@ -59,6 +62,8 @@ export default function ProjectDetails() {
   const [project, setProject] = useState(null);
   const [me, setMe] = useState(null);
   const [joinRequest, setJoinRequest] = useState(null);
+  const [invitation, setInvitation] = useState(null);
+  const [respondingInvite, setRespondingInvite] = useState(false);
   const [loading, setLoading] = useState(true);
   const [acting, setActing] = useState(false);
   const [error, setError] = useState("");
@@ -135,6 +140,7 @@ export default function ProjectDetails() {
       ]);
       setProject(projectRes.data.project);
       setJoinRequest(projectRes.data.joinRequest);
+      setInvitation(projectRes.data.invitation || null);
       setMe(meRes.data.user);
 
       const isMember = projectRes.data.project.members?.some(
@@ -183,7 +189,10 @@ export default function ProjectDetails() {
 
     socket.emit("join_project", project._id);
 
-    const handleTaskCreated = (newTask) => setTasks((prev) => [newTask, ...prev]);
+    // Dedupe: the creator also inserts the task from the API response (onSaved),
+    // so without this check the task could appear twice.
+    const handleTaskCreated = (newTask) =>
+      setTasks((prev) => (prev.some((t) => t._id === newTask._id) ? prev : [newTask, ...prev]));
     const handleTaskUpdated = (updated) =>
       setTasks((prev) => prev.map((t) => (t._id === updated._id ? updated : t)));
     const handleTaskDeleted = ({ taskId }) =>
@@ -422,6 +431,8 @@ export default function ProjectDetails() {
         date: meetDate,
         startTime: meetTime,
         duration: parseInt(meetDuration, 10) || 30,
+        // So "starts in 1 hour" reminders fire at the right moment for everyone
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
         meetUrl: cleanUrl,
         description: meetDesc.trim(),
         isManualLink: true,
@@ -511,7 +522,7 @@ export default function ProjectDetails() {
     if (!chatInput.trim() || !chatConv?._id) return;
     try {
       const res = await api.post(`/conversations/${chatConv._id}/messages`, {
-        text: chatInput.trim(),
+        text: encodeMentions(chatInput.trim(), project?.members || []),
       });
       setChatMessages((prev) => [...prev, res.data.message]);
       setChatInput("");
@@ -579,6 +590,28 @@ export default function ProjectDetails() {
           Leave Team
         </button>
       </div>
+    );
+  } else if (invitation) {
+    const respond = async (action) => {
+      setRespondingInvite(true);
+      setError("");
+      try {
+        await api.put(`/invitations/${invitation._id}/${action}`);
+        await loadProjectData();
+      } catch (err) {
+        setError(err.response?.data?.message || "Couldn't respond to invitation");
+        await loadProjectData();
+      } finally {
+        setRespondingInvite(false);
+      }
+    };
+    actionComponent = (
+      <InvitationBanner
+        invitation={invitation}
+        busy={respondingInvite}
+        onAccept={() => respond("accept")}
+        onDecline={() => respond("decline")}
+      />
     );
   } else if (joinRequest?.status === "pending") {
     actionComponent = (
@@ -715,6 +748,14 @@ export default function ProjectDetails() {
               <span className="rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700 uppercase">
                 {project.status || "active"}
               </span>
+              {project.featured && (
+                <span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-700">★ Featured</span>
+              )}
+              {project.approvalStatus && project.approvalStatus !== "approved" && (
+                <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-bold uppercase text-amber-800">
+                  {project.approvalStatus === "pending" ? "Awaiting approval" : "Not approved"}
+                </span>
+              )}
             </div>
 
             <h1 className="mt-3 text-2xl font-bold text-slate-900 sm:text-3xl">{project.title}</h1>
@@ -752,6 +793,8 @@ export default function ProjectDetails() {
           </div>
         )}
       </div>
+
+      <ProjectGrowthPanel project={project} isOwner={isOwner} onChanged={loadProjectData} />
 
       {/* ── Navigation Tabs ────────────────────────────────────────── */}
       <div className="flex gap-1 overflow-x-auto border-b border-slate-200 pb-px scrollbar-none">
@@ -1085,7 +1128,7 @@ export default function ProjectDetails() {
                       <div className="flex gap-3 text-slate-500">
                         {member.github && (
                           <a
-                            href={member.github}
+                            href={safeUrl(member.github)}
                             target="_blank"
                             rel="noreferrer"
                             className="hover:text-slate-900"
@@ -1095,7 +1138,7 @@ export default function ProjectDetails() {
                         )}
                         {member.linkedin && (
                           <a
-                            href={member.linkedin}
+                            href={safeUrl(member.linkedin)}
                             target="_blank"
                             rel="noreferrer"
                             className="hover:text-slate-900"
@@ -1217,7 +1260,7 @@ export default function ProjectDetails() {
                           })}
                         </span>
                       </div>
-                      <p className="whitespace-pre-wrap">{msg.text}</p>
+                      <p className="whitespace-pre-wrap"><MentionText text={msg.text || ""} meId={myId} /></p>
                     </div>
                   </div>
                 );
@@ -1227,12 +1270,13 @@ export default function ProjectDetails() {
 
           {/* Quick Input */}
           <form onSubmit={sendChatMessage} className="border-t border-slate-200 p-3 flex gap-2">
-            <input
-              type="text"
-              placeholder="Send message to team..."
+            <MentionInput
+              placeholder="Message the team… type @ to mention"
               value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
-              className="flex-1 rounded-xl border border-slate-200 p-2.5 text-xs outline-none focus:border-indigo-400"
+              onValueChange={setChatInput}
+              members={project.members || []}
+              meId={myId}
+              className="rounded-xl border border-slate-200 p-2.5 text-xs outline-none focus:border-indigo-400"
             />
             <button
               type="submit"
@@ -1396,7 +1440,7 @@ export default function ProjectDetails() {
                             {/* Actions footer */}
                             <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
                               <a
-                                href={meet.meetUrl}
+                                href={safeUrl(meet.meetUrl)}
                                 target="_blank"
                                 rel="noreferrer"
                                 className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-indigo-700"
@@ -1561,7 +1605,7 @@ export default function ProjectDetails() {
                       By {res.uploadedById?.name || "Member"}
                     </span>
                     <a
-                      href={res.url}
+                      href={safeUrl(res.url)}
                       target="_blank"
                       rel="noreferrer"
                       className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:underline"

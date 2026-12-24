@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { SignedIn, SignedOut } from "@clerk/clerk-react";
+import { Show } from "@clerk/react";
 import {
   ArrowRight,
   Award,
@@ -56,20 +56,23 @@ export default function LandingPage() {
             <a href="#use-cases" className="transition-colors hover:text-indigo-600">
               Use Cases
             </a>
+            <Link to="/for-campuses" className="rounded-full bg-indigo-50 px-3 py-1 text-indigo-700 transition-colors hover:bg-indigo-100">
+              For colleges
+            </Link>
           </nav>
 
           {/* Auth Actions */}
           <div className="flex items-center gap-3">
-            <SignedIn>
+            <Show when="signed-in">
               <Link
                 to="/dashboard"
                 className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-md shadow-indigo-600/20 hover:bg-indigo-700 transition-all"
               >
                 <LayoutDashboard size={14} /> Open Workspace
               </Link>
-            </SignedIn>
+            </Show>
 
-            <SignedOut>
+            <Show when="signed-out">
               <Link
                 to="/sign-in"
                 className="rounded-xl px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition-colors"
@@ -82,7 +85,7 @@ export default function LandingPage() {
               >
                 Get Started Free <ArrowRight size={13} />
               </Link>
-            </SignedOut>
+            </Show>
           </div>
         </div>
       </header>
@@ -125,22 +128,22 @@ export default function LandingPage() {
 
               {/* Primary & Secondary CTAs */}
               <div className="mt-8 flex flex-wrap items-center gap-3.5">
-                <SignedOut>
+                <Show when="signed-out">
                   <Link
                     to="/sign-up"
                     className="inline-flex items-center gap-2 rounded-2xl bg-indigo-600 px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-indigo-600/25 hover:bg-indigo-700 hover:shadow-indigo-600/35 transition-all duration-200 hover:-translate-y-0.5 active:translate-y-0"
                   >
                     Start Collaborating Free <ArrowRight size={16} />
                   </Link>
-                </SignedOut>
-                <SignedIn>
+                </Show>
+                <Show when="signed-in">
                   <Link
                     to="/dashboard"
                     className="inline-flex items-center gap-2 rounded-2xl bg-indigo-600 px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-indigo-600/25 hover:bg-indigo-700 hover:shadow-indigo-600/35 transition-all duration-200 hover:-translate-y-0.5 active:translate-y-0"
                   >
                     Go to Your Dashboard <ArrowRight size={16} />
                   </Link>
-                </SignedIn>
+                </Show>
 
                 <Link
                   to="/projects"
@@ -995,22 +998,22 @@ export default function LandingPage() {
                 Join hundreds of student engineers and designers collaborating on cutting-edge software, hardware, and research projects.
               </p>
               <div className="pt-2 flex flex-wrap items-center justify-center gap-4">
-                <SignedOut>
+                <Show when="signed-out">
                   <Link
                     to="/sign-up"
                     className="inline-flex items-center gap-2 rounded-2xl bg-white px-7 py-3.5 text-sm font-bold text-indigo-700 shadow-xl hover:bg-slate-50 transition-all hover:scale-[1.02]"
                   >
                     Get Started Free with CampusConnect <ArrowRight size={16} />
                   </Link>
-                </SignedOut>
-                <SignedIn>
+                </Show>
+                <Show when="signed-in">
                   <Link
                     to="/dashboard"
                     className="inline-flex items-center gap-2 rounded-2xl bg-white px-7 py-3.5 text-sm font-bold text-indigo-700 shadow-xl hover:bg-slate-50 transition-all hover:scale-[1.02]"
                   >
                     Enter Workspace <ArrowRight size={16} />
                   </Link>
-                </SignedIn>
+                </Show>
               </div>
             </div>
           </div>
@@ -1018,6 +1021,25 @@ export default function LandingPage() {
       </section>
 
       {/* ── 9. MODERN FOOTER ─────────────────────────────────────────── */}
+      {/* For colleges CTA */}
+      <section className="px-6 pb-20">
+        <div className="brand-gradient relative mx-auto max-w-6xl overflow-hidden rounded-3xl px-8 py-12 text-white shadow-glow sm:px-12">
+          <div className="pointer-events-none absolute -right-20 -top-24 h-72 w-72 rounded-full bg-white/10 blur-2xl" />
+          <div className="relative flex flex-wrap items-center justify-between gap-6">
+            <div className="max-w-xl">
+              <p className="text-xs font-bold uppercase tracking-wider text-white/75">For colleges & universities</p>
+              <h2 className="mt-2 text-3xl font-extrabold tracking-tight">Give your whole campus its own private, branded CampusConnect.</h2>
+              <p className="mt-2 text-sm text-white/80">
+                Verified students only, admin moderation, announcements and engagement analytics. Start with a free pilot.
+              </p>
+            </div>
+            <Link to="/for-campuses" className="rounded-xl bg-white px-6 py-3 text-sm font-bold text-indigo-700 hover:bg-indigo-50">
+              Explore plans →
+            </Link>
+          </div>
+        </div>
+      </section>
+
       <footer className="border-t border-slate-200 bg-white py-12 text-slate-500 text-xs">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col md:flex-row items-center justify-between gap-6">

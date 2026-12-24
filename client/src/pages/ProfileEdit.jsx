@@ -18,7 +18,19 @@ const emptyForm = {
   experienceLevel: "Intermediate",
   preferredCategories: [],
   learningGoals: "",
+  hoursPerWeek: 0,
+  preferredTime: "",
+  openToInvites: true,
+  emailDigest: true,
+  emailReminders: true,
+  emailMentions: true,
 };
+
+const EMAIL_PREFS = [
+  { key: "emailDigest", title: "Weekly digest", desc: "Monday summary: tasks due, invitations, new projects matching your skills." },
+  { key: "emailReminders", title: "Deadline & meeting reminders", desc: "24h before a task or milestone is due, when it's overdue, and before team meetings." },
+  { key: "emailMentions", title: "@mentions", desc: "When a teammate mentions you and you're not online." },
+];
 
 export default function ProfileEdit() {
   const navigate = useNavigate();
@@ -45,6 +57,12 @@ export default function ProfileEdit() {
           experienceLevel: user.experienceLevel || "Intermediate",
           preferredCategories: user.preferredCategories || [],
           learningGoals: (user.learningGoals || []).join(", "),
+          hoursPerWeek: user.availability?.hoursPerWeek || 0,
+          preferredTime: user.availability?.preferredTime || "",
+          openToInvites: user.openToInvites !== false,
+          emailDigest: user.emailPrefs?.digest !== false,
+          emailReminders: user.emailPrefs?.reminders !== false,
+          emailMentions: user.emailPrefs?.mentions !== false,
         });
       })
       .catch((err) => setError(err.response?.data?.message || "Failed to load profile"))
@@ -74,6 +92,9 @@ export default function ProfileEdit() {
         ...form,
         interests: form.interests,
         learningGoals: form.learningGoals,
+        availability: { hoursPerWeek: Number(form.hoursPerWeek) || 0, preferredTime: form.preferredTime },
+        openToInvites: form.openToInvites,
+        emailPrefs: { digest: form.emailDigest, reminders: form.emailReminders, mentions: form.emailMentions },
       });
       navigate("/profile");
     } catch (err) {
@@ -190,6 +211,74 @@ export default function ProfileEdit() {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Input label="GitHub Profile URL" value={form.github} onChange={(v) => update("github", v)} placeholder="https://github.com/..." />
           <Input label="LinkedIn Profile URL" value={form.linkedin} onChange={(v) => update("linkedin", v)} placeholder="https://linkedin.com/in/..." />
+        </div>
+
+        {/* Availability — helps project leads find committed teammates */}
+        <div className="rounded-2xl border border-brand-100 bg-brand-50/50 p-4">
+          <p className="text-sm font-bold text-slate-900">Availability</p>
+          <p className="text-xs text-slate-500">Project leads see this when looking for teammates.</p>
+          <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <label className="block">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-700">Hours per week: {form.hoursPerWeek || 0}</span>
+              <input
+                type="range"
+                min="0"
+                max="40"
+                step="1"
+                value={form.hoursPerWeek}
+                onChange={(e) => update("hoursPerWeek", e.target.value)}
+                className="w-full accent-brand-600"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-700">Usually available</span>
+              <select
+                className="w-full rounded-xl border border-slate-200 bg-white p-2.5 text-sm outline-none focus:border-indigo-500"
+                value={form.preferredTime}
+                onChange={(e) => update("preferredTime", e.target.value)}
+              >
+                <option value="">Not specified</option>
+                <option value="mornings">Mornings</option>
+                <option value="afternoons">Afternoons</option>
+                <option value="evenings">Evenings</option>
+                <option value="weekends">Weekends</option>
+                <option value="flexible">Flexible</option>
+              </select>
+            </label>
+          </div>
+          <label className="mt-3 flex items-center gap-2 text-xs font-semibold text-slate-700">
+            <input
+              type="checkbox"
+              checked={form.openToInvites}
+              onChange={(e) => update("openToInvites", e.target.checked)}
+              className="accent-brand-600"
+            />
+            Let project leads invite me to their teams
+          </label>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+          <h2 className="text-sm font-bold text-slate-900">Email notifications</h2>
+          <p className="mt-0.5 text-xs text-slate-500">
+            In-app notifications are always on. Choose what we also send to your inbox.
+          </p>
+          <div className="mt-4 divide-y divide-slate-100">
+            {EMAIL_PREFS.map((p) => (
+              <label key={p.key} className="flex cursor-pointer items-start justify-between gap-4 py-3">
+                <span>
+                  <span className="block text-xs font-semibold text-slate-800">{p.title}</span>
+                  <span className="block text-[11px] text-slate-500">{p.desc}</span>
+                </span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={form[p.key]}
+                  onChange={(e) => update(p.key, e.target.checked)}
+                  className="mt-0.5 h-4 w-4 accent-brand-600"
+                />
+              </label>
+            ))}
+          </div>
         </div>
 
         <div className="pt-2 flex justify-end gap-3">

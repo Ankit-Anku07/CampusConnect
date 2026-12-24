@@ -62,12 +62,62 @@ Built with the **MERN stack** + **Clerk** authentication.
 
 ---
 
+## 🏫 Multi-campus platform (v3)
+
+CampusConnect is now a **multi-tenant SaaS**: any college can be onboarded as its own private, branded campus.
+
+| Capability | What it does |
+|---|---|
+| **Campus tenants** | Students are placed into their college automatically by email domain (`cs.college.edu` matches `college.edu`). Projects, people, chats, search and invites never cross campuses. |
+| **Roles** | `student` · `campus_admin` (per college) · platform owner (`SUPER_ADMIN_EMAILS`, never stored in the DB). |
+| **Campus Admin Console** (`/admin`) | Engagement analytics (active students, sign-ups per week, top skills, projects by category), member management (promote, suspend, restore), CSV export, project approval queue & featuring, moderation reports with actions, announcements (optionally pushed to every student), branding & policies. |
+| **White-label branding** | Name, logo, tagline and brand color. The color generates a full palette at runtime, so the entire UI re-themes live. |
+| **Platform Console** (`/platform`) | Create campuses, set plan / seat limits, suspend lapsed subscriptions, and turn inbound requests into live campuses (with demand signal: students already waiting from that domain). |
+| **Onboarding & sales** | Students from unlisted colleges see "Bring CampusConnect to my college". The public `/for-campuses` page has features, pricing and a demo-request form (honeypot + rate-limited). |
+| **Invitations** | Project owners see skill + availability-matched students on campus and invite them. Invitees accept or decline from their dashboard or the project page. |
+| **Moderation** | Students report users, projects or messages. Admins resolve with actions (suspend user, hide project, delete message). Suspended users are disconnected immediately. |
+| **Public showcase pages** | `/showcase/:id` is a shareable portfolio page for finished projects (no emails or chats exposed). |
+| **Availability** | Hours per week, preferred time and an "open to invites" setting on profiles. |
+| **Hardening** | Per-user rate limits (campus NATs don't share one IP limit), stricter limits on writes and public forms, removed members evicted from live rooms. |
+
+### ⚡ Productivity: digests, reminders & @mentions
+
+| Feature | What happens |
+|---|---|
+| **Weekly digest** | Every Monday (`DIGEST_DAY_UTC` / `DIGEST_HOUR_UTC`, default 03:00 UTC ≈ 08:30 IST) each student gets one email: tasks due this week, overdue count, pending team invitations, new projects matching their skills and campus announcements. Campus admins also get the week's numbers (new students and projects, open reports, approvals waiting). Nothing to report means no email. |
+| **Deadline reminders** | In-app + email 24 h before a task or milestone is due, and when a task becomes overdue (the project lead is told too). Changing the due date or assignee re-arms the reminder. |
+| **Meeting reminders** | Every team member is pinged up to 60 min before a meeting. Meetings store their time zone, so the reminder is right for everyone. |
+| **@mentions** | Type `@` in team chat, direct messages or task comments to pick a teammate. They get a highlighted mention notification, plus an email if they haven't been active for 30 minutes. Only real members of that chat or project can be mentioned. |
+| **Email preferences** | Each kind of email can be switched off in *Edit profile → Email notifications* or with the one-click unsubscribe link in every email (including Gmail's and Outlook's built-in *Unsubscribe* button). |
+
+Jobs run inside the API process every 5 min (reminders) and 30 min (digest check). Each reminder and digest is claimed atomically in MongoDB, so it is sent exactly once even with several server instances. Set `DISABLE_JOBS=true` to turn them off on a replica.
+
+Emails go out through [Resend](https://resend.com) (set `RESEND_API_KEY` and `EMAIL_FROM` with a verified domain). Without a key, emails are printed to the console in development and skipped in production. In-app notifications work either way.
+
+### Onboarding a college
+
+```bash
+cd server
+# Create a campus; the admin is promoted on their first sign-in
+npm run campus -- create --name "Riverside Institute of Technology" --domain rit.edu --admin dean@rit.edu --plan standard --seats 2000
+npm run campus -- list
+
+# Upgrading from v2? Move existing users/projects into a campus:
+npm run campus -- migrate --slug riverside-institute-of-technology
+```
+
+Or sign in with an email listed in `SUPER_ADMIN_EMAILS` and use **/platform**.
+
+> **Single-college install:** create one campus with `--open` (open enrollment) so every signed-in user joins it.
+
+---
+
 ## 🛠 Tech Stack
 
 | Layer | Technology |
 |---|---|
-| **Frontend** | React 18 (Vite), Vanilla CSS, React Router v6, Axios |
-| **Backend** | Node.js, Express 4 |
+| **Frontend** | React 18 (Vite), Tailwind CSS, React Router v7, Axios, Socket.IO client |
+| **Backend** | Node.js, Express 4, Socket.IO |
 | **Database** | MongoDB (Mongoose 8) |
 | **Auth** | Clerk (`@clerk/react`, `@clerk/express`) |
 | **Icons** | Lucide React |
@@ -254,7 +304,7 @@ All routes require a Clerk session token in `Authorization: Bearer <token>` exce
 ### 1. Clone and install
 
 ```bash
-git clone https://github.com/Ishangitt/CampusConnect.git
+git clone https://github.com/Saurav6649/CampusConnect.git
 cd CampusConnect
 npm install
 npm run install:all
@@ -269,6 +319,10 @@ npm run install:all
 ### 3. Environment variables
 
 ```bash
+# macOS / Linux
+cp server/.env.example server/.env
+cp client/.env.example client/.env
+
 # Windows
 copy server\.env.example server\.env
 copy client\.env.example client\.env
@@ -281,6 +335,16 @@ MONGODB_URI=mongodb+srv://<user>:<password>@<cluster>.mongodb.net/campusconnect
 CLERK_PUBLISHABLE_KEY=pk_test_xxxxxxxx
 CLERK_SECRET_KEY=sk_test_xxxxxxxx
 CLIENT_ORIGIN=http://localhost:5173
+SUPER_ADMIN_EMAILS=you@example.com
+
+# Optional — email digests, reminders & mention emails
+RESEND_API_KEY=
+EMAIL_FROM=CampusConnect <notifications@yourdomain.com>
+APP_URL=http://localhost:5173          # used for links inside emails
+API_PUBLIC_URL=http://localhost:5000   # enables one-click unsubscribe headers
+DIGEST_DAY_UTC=1                       # 0 = Sunday … 6 = Saturday
+DIGEST_HOUR_UTC=3
+DISABLE_JOBS=false
 ```
 
 **`client/.env`**
@@ -299,6 +363,15 @@ npm run dev
 - **Backend API:** http://localhost:5000
 - **Health check:** http://localhost:5000/api/health
 
+### 5. Run the API tests
+
+```bash
+cd server
+npm test
+```
+
+The suite starts a throwaway in-memory MongoDB automatically (set `TEST_MONGODB_URI` to use your own). It never touches your real database.
+
 ---
 
 ## 🔄 How Authentication Works
@@ -315,6 +388,8 @@ Browser  ──────── Clerk JWT ────────▶  Express
                               req.dbUser available in all route handlers
 ```
 
+- `clerkMiddleware()` **verifies the token signature and expiry** on every request; Socket.IO connections are verified with `verifyToken`
+- The server refuses to start without a real `CLERK_SECRET_KEY`
 - First login auto-creates a MongoDB user by calling Clerk API to fetch name + email
 - Subsequent requests just look up by `clerkId`
 - Passwords are **never** in your database
@@ -375,6 +450,6 @@ Browser  ──────── Clerk JWT ────────▶  Express
 | `react` + `react-dom` | UI framework |
 | `react-router-dom` | Client-side routing |
 | `axios` | HTTP client |
-| `@clerk/clerk-react` | Clerk React components + hooks |
+| `@clerk/react` | Clerk React components + hooks |
 | `lucide-react` | Icon library |
 | `vite` | Build tool + dev server |

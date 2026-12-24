@@ -17,7 +17,7 @@ import ProjectCard from "../components/ProjectCard.jsx";
 import EmptyState from "../components/EmptyState.jsx";
 import Loader from "../components/Loader.jsx";
 import SkillBadges from "../components/SkillBadges.jsx";
-import { PROJECT_CATEGORIES } from "../constants/skills.js";
+import { PROJECT_CATEGORIES, PREDEFINED_SKILLS } from "../constants/skills.js";
 
 const PAGE_SIZE = 12;
 
@@ -28,6 +28,8 @@ export default function Projects() {
   const [pagination, setPagination] = useState(null);
   const [q, setQ] = useState("");
   const [category, setCategory] = useState("All");
+  const [skill, setSkill] = useState("");
+  const [sort, setSort] = useState("newest");
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [loadingRecs, setLoadingRecs] = useState(false);
@@ -35,7 +37,7 @@ export default function Projects() {
 
   useEffect(() => {
     setPage(1);
-  }, [q, category]);
+  }, [q, category, skill, sort]);
 
   // Load all projects with search/filters
   useEffect(() => {
@@ -44,7 +46,7 @@ export default function Projects() {
       setLoading(true);
       try {
         const res = await api.get("/projects", {
-          params: { q, category, page, limit: PAGE_SIZE },
+          params: { q, category, page, limit: PAGE_SIZE, skill: skill || undefined, sort },
         });
         setProjects(res.data.projects);
         setPagination(res.data.pagination);
@@ -57,7 +59,7 @@ export default function Projects() {
     }, 200);
 
     return () => clearTimeout(timer);
-  }, [q, category, page, activeTab]);
+  }, [q, category, skill, sort, page, activeTab]);
 
   // Load recommendations
   useEffect(() => {
@@ -123,7 +125,7 @@ export default function Projects() {
       {activeTab === "all" && (
         <>
           {/* Search + Filter bar */}
-          <div className="mb-6 flex flex-col gap-3 sm:flex-row">
+          <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
             <div className="relative flex-1">
               <Search
                 size={15}
@@ -153,6 +155,29 @@ export default function Projects() {
                 ))}
               </select>
             </div>
+
+            <select
+              value={skill}
+              onChange={(e) => setSkill(e.target.value)}
+              aria-label="Filter by skill"
+              className="rounded-xl border border-slate-200 bg-white py-2.5 px-3 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 cursor-pointer"
+            >
+              <option value="">Any skill</option>
+              {PREDEFINED_SKILLS.map((s) => (
+                <option key={s} value={s}>{s}</option>
+              ))}
+            </select>
+
+            <select
+              value={sort}
+              onChange={(e) => setSort(e.target.value)}
+              aria-label="Sort projects"
+              className="rounded-xl border border-slate-200 bg-white py-2.5 px-3 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 cursor-pointer"
+            >
+              <option value="newest">Featured & newest</option>
+              <option value="deadline">Deadline soonest</option>
+              <option value="teamSize">Largest teams</option>
+            </select>
           </div>
 
           {/* Results */}

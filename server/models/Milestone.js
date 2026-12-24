@@ -13,6 +13,9 @@ const milestoneSchema = new mongoose.Schema(
     },
     responsibleMemberId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
     completedAt: { type: Date, default: null },
+    reminders: {
+      dueSoonAt: { type: Date, default: null },
+    },
   },
   { timestamps: true }
 );

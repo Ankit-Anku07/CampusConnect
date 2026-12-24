@@ -1,4 +1,4 @@
-import { SignUp } from "@clerk/clerk-react";
+import { SignUp } from "@clerk/react";
 import { GraduationCap } from "lucide-react";
 
 export default function SignUpPage() {

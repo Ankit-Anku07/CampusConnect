@@ -12,8 +12,52 @@ import User from "../models/User.js";
 import Meeting from "../models/Meeting.js";
 import { logActivity } from "../utils/activity.js";
 import { createNotification } from "../utils/notifications.js";
+import { escapeRegex, isValidObjectId, isSafeHttpUrl, cleanString } from "../utils/validation.js";
+import Invitation from "../models/Invitation.js";
+import { inMyCampus, isCampusAdmin } from "../middleware/tenant.js";
+import { evictFromProjectRooms, filledSpots } from "../utils/membership.js";
 
 const router = express.Router();
+
+/**
+ * Every /:id route goes through here: malformed ids -> 400, and projects from
+ * another campus -> 404 (tenant isolation — they simply don't exist for you).
+ */
+router.param("id", async (req, res, next, id) => {
+  if (!isValidObjectId(id)) {
+    return res.status(400).json({ message: "Invalid project id" });
+  }
+  try {
+    const meta = await Project.findById(id).select("campusId approvalStatus creatorId members").lean();
+    if (!meta || (!inMyCampus(req, meta) && !req.isSuperAdmin)) {
+      return res.status(404).json({ message: "Project not found" });
+    }
+    req.projectMeta = meta;
+    next();
+  } catch (error) {
+    next(error);
+  }
+});
+
+/** Pending/rejected projects are only visible to their team and campus admins. */
+function canSeeUnapproved(req, meta) {
+  if (meta.approvalStatus === "approved") return true;
+  const me = req.dbUser._id.toString();
+  return isCampusAdmin(req) || meta.members.some((m) => m.toString() === me);
+}
+
+function stripEmail(user) {
+  if (user && typeof user === "object") delete user.email;
+  return user;
+}
+
+// Public browse listing condition shared by list + recommendations
+const listedFilter = (req) => ({
+  campusId: req.campus._id,
+  approvalStatus: "approved",
+  isOpen: true,
+  deadline: { $gte: new Date() },
+});
 
 // ── GET /api/projects/recommendations (Skill & interest matching) ───────────
 router.get("/recommendations", async (req, res) => {
@@ -25,15 +69,20 @@ router.get("/recommendations", async (req, res) => {
 
     // Find open projects where user is not creator and not a member
     const filter = {
-      isOpen: true,
-      deadline: { $gte: new Date() },
+      ...listedFilter(req),
       creatorId: { $ne: user._id },
       members: { $ne: user._id },
     };
 
-    const projects = await Project.find(filter)
+    // Pre-filter in the DB so we don't load every open project into memory
+    const prefilter = userSkills.length
+      ? { ...filter, $or: [{ requiredSkills: { $in: userSkills } }, { requiredSkills: { $size: 0 } }, { category: { $in: preferredCategories } }] }
+      : filter;
+    const projects = await Project.find(prefilter)
       .populate("creatorId", "name college")
       .populate("members", "name")
+      .sort({ featured: -1, createdAt: -1 })
+      .limit(200)
       .lean();
 
     // Check existing join requests by this user to avoid recommending already applied
@@ -134,7 +183,11 @@ router.post("/", async (req, res) => {
       whatsappNumber,
     } = req.body;
 
-    if (!title || !description || !category || !teamSize || !deadline) {
+    if (
+      typeof title !== "string" || !title.trim() ||
+      typeof description !== "string" || !description.trim() ||
+      !category || !teamSize || !deadline
+    ) {
       return res.status(400).json({ message: "Missing required fields" });
     }
 
@@ -150,6 +203,10 @@ router.post("/", async (req, res) => {
     const size = Number(teamSize);
     if (!Number.isInteger(size) || size < 2) {
       return res.status(400).json({ message: "Team size must be an integer of at least 2" });
+    }
+    const maxTeam = req.campus.settings?.maxTeamSize || 12;
+    if (size > maxTeam) {
+      return res.status(400).json({ message: `Your campus allows teams of up to ${maxTeam}` });
     }
 
     const existing = Math.max(0, parseInt(existingMembersCount, 10) || 0);
@@ -168,9 +225,13 @@ router.post("/", async (req, res) => {
 
     const totalFilled = existing + 1;
 
+    const needsApproval = Boolean(req.campus.settings?.requireProjectApproval) && !isCampusAdmin(req);
+
     const project = await Project.create({
-      title: title.trim(),
-      description: description.trim(),
+      campusId: req.campus._id,
+      approvalStatus: needsApproval ? "pending" : "approved",
+      title: title.trim().slice(0, 150),
+      description: description.trim().slice(0, 5000),
       category,
       requiredSkills: skills,
       whatsappNumber: whatsappNumber ? String(whatsappNumber).trim() : "",
@@ -210,17 +271,27 @@ router.post("/", async (req, res) => {
 // ── List projects (with search, category filter, deadline filter, pagination) ─
 router.get("/", async (req, res) => {
   try {
-    const { q, category, page = 1, limit = 20 } = req.query;
-    const filter = { isOpen: true, deadline: { $gte: new Date() } };
+    const { q, category, skill, sort = "newest", page = 1, limit = 20 } = req.query;
+    const filter = listedFilter(req);
+    if (skill && PREDEFINED_SKILLS.includes(String(skill))) {
+      filter.requiredSkills = String(skill);
+    }
+    const SORTS = {
+      newest: { featured: -1, createdAt: -1 },
+      deadline: { deadline: 1 },
+      teamSize: { teamSize: -1, createdAt: -1 },
+    };
+    const sortBy = SORTS[sort] || SORTS.newest;
 
-    if (q) {
+    if (q && String(q).trim()) {
+      const safe = escapeRegex(String(q).trim().slice(0, 100));
       filter.$or = [
-        { title: { $regex: String(q), $options: "i" } },
-        { description: { $regex: String(q), $options: "i" } },
+        { title: { $regex: safe, $options: "i" } },
+        { description: { $regex: safe, $options: "i" } },
       ];
     }
     if (category && category !== "All") {
-      filter.category = category;
+      filter.category = String(category);
     }
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
@@ -230,7 +301,7 @@ router.get("/", async (req, res) => {
     const [projects, total] = await Promise.all([
       Project.find(filter)
         .populate("creatorId", "name college")
-        .sort({ createdAt: -1 })
+        .sort(sortBy)
         .skip(skip)
         .limit(limitNum)
         .lean(),
@@ -347,21 +418,29 @@ router.get("/:id", async (req, res) => {
       return res.status(404).json({ message: "Project not found" });
     }
 
+    if (!canSeeUnapproved(req, req.projectMeta)) {
+      return res.status(404).json({ message: "Project not found" });
+    }
+
     const isMember = project.members.some(
       (m) => (m._id || m).toString() === req.dbUser._id.toString()
     );
     if (!isMember) {
       delete project.whatsappNumber;
+      // Privacy: only teammates see each other's email addresses
+      stripEmail(project.creatorId);
+      project.members.forEach(stripEmail);
     }
 
-    const existingRequest = await JoinRequest.findOne({
-      projectId: project._id,
-      studentId: req.dbUser._id,
-    }).lean();
+    const [existingRequest, invitation] = await Promise.all([
+      JoinRequest.findOne({ projectId: project._id, studentId: req.dbUser._id }).lean(),
+      Invitation.findOne({ projectId: project._id, inviteeId: req.dbUser._id, status: "pending" }).lean(),
+    ]);
 
     res.json({
       project,
       joinRequest: existingRequest,
+      invitation,
     });
   } catch (error) {
     console.error("get project:", error);
@@ -411,7 +490,7 @@ router.put("/:id", async (req, res) => {
       if (!Number.isInteger(size) || size < 2) {
         return res.status(400).json({ message: "Team size must be an integer of at least 2" });
       }
-      if (size < project.members.length) {
+        if (size < project.members.length) {
         return res.status(400).json({
           message: `Team size cannot be less than current member count (${project.members.length})`,
         });
@@ -446,10 +525,43 @@ router.put("/:id", async (req, res) => {
       project.whatsappNumber = num;
     }
 
-    if (title !== undefined) project.title = title.trim();
-    if (description !== undefined) project.description = description.trim();
+    const { showcase } = req.body;
+    if (showcase !== undefined && showcase !== null) {
+      if (typeof showcase !== "object") return res.status(400).json({ message: "Invalid showcase" });
+      for (const key of ["repoUrl", "demoUrl"]) {
+        if (showcase[key] !== undefined) {
+          if (showcase[key] && !isSafeHttpUrl(showcase[key])) {
+            return res.status(400).json({ message: `${key} must be a valid http(s) URL` });
+          }
+          project.showcase[key] = cleanString(showcase[key], 500);
+        }
+      }
+      if (showcase.summary !== undefined) project.showcase.summary = cleanString(showcase.summary, 2000);
+      if (showcase.isPublic !== undefined) project.showcase.isPublic = Boolean(showcase.isPublic);
+    }
+
+    if (title !== undefined) {
+      if (typeof title !== "string" || !title.trim()) {
+        return res.status(400).json({ message: "Title cannot be empty" });
+      }
+      project.title = title.trim().slice(0, 150);
+    }
+    if (description !== undefined) {
+      if (typeof description !== "string" || !description.trim()) {
+        return res.status(400).json({ message: "Description cannot be empty" });
+      }
+      project.description = description.trim().slice(0, 5000);
+    }
     if (status !== undefined && ["planning", "active", "completed", "paused"].includes(status)) {
       project.status = status;
+    }
+
+    // Offline + platform members must still fit after all changes are applied
+    const filledAfter = (project.existingMembersCount || 0) + project.members.length;
+    if (filledAfter > project.teamSize) {
+      return res.status(400).json({
+        message: `Filled spots (${filledAfter}) exceed team size (${project.teamSize})`,
+      });
     }
 
     if (isOpen !== undefined) {
@@ -500,7 +612,7 @@ router.post("/:id/transfer-ownership", async (req, res) => {
     }
 
     const { newOwnerId } = req.body;
-    if (!newOwnerId) {
+    if (!newOwnerId || !isValidObjectId(newOwnerId)) {
       return res.status(400).json({ message: "New owner ID required" });
     }
 
@@ -538,8 +650,14 @@ router.post("/:id/transfer-ownership", async (req, res) => {
 });
 
 // ── Remove Member (owner only) ─────────────────────────────────────────────
-router.delete("/:id/members/:memberId", async (req, res) => {
+router.delete("/:id/members/:memberId", async (req, res, next) => {
+  // BUG FIX: this route was registered before DELETE /:id/members/me, so
+  // "me" was treated as a memberId and every "Leave project" call got a 403.
+  if (req.params.memberId === "me") return next();
   try {
+    if (!isValidObjectId(req.params.memberId)) {
+      return res.status(400).json({ message: "Invalid member id" });
+    }
     const project = await Project.findById(req.params.id);
     if (!project) {
       return res.status(404).json({ message: "Project not found" });
@@ -573,6 +691,7 @@ router.delete("/:id/members/:memberId", async (req, res) => {
       { type: "project", projectId: project._id },
       { $pull: { participants: memberId } }
     );
+    await evictFromProjectRooms(project._id, memberId);
 
     // Update join request status
     await JoinRequest.updateOne(
@@ -614,6 +733,9 @@ router.post("/:id/join", async (req, res) => {
       return res.status(404).json({ message: "Project not found" });
     }
 
+    if (project.approvalStatus !== "approved") {
+      return res.status(400).json({ message: "This project is awaiting campus approval" });
+    }
     if (!project.isOpen) {
       return res.status(400).json({ message: "This project is no longer accepting members" });
     }
@@ -719,6 +841,7 @@ router.delete("/:id/members/me", async (req, res) => {
       { type: "project", projectId: project._id },
       { $pull: { participants: req.dbUser._id } }
     );
+    await evictFromProjectRooms(project._id, req.dbUser._id);
 
     await logActivity({
       projectId: project._id,
@@ -768,6 +891,147 @@ router.get("/:id/requests", async (req, res) => {
   }
 });
 
+// ── Suggested teammates (owner only) — skill-matched students to invite ────
+router.get("/:id/suggested-members", async (req, res) => {
+  try {
+    const project = await Project.findById(req.params.id).lean();
+    if (project.creatorId.toString() !== req.dbUser._id.toString()) {
+      return res.status(403).json({ message: "Only the owner can see suggestions" });
+    }
+
+    const required = project.requiredSkills || [];
+    const [requested, invited] = await Promise.all([
+      JoinRequest.find({ projectId: project._id, status: { $in: ["pending", "accepted"] } }).distinct("studentId"),
+      Invitation.find({ projectId: project._id, status: "pending" }).distinct("inviteeId"),
+    ]);
+    const exclude = [...project.members, ...requested, ...invited];
+
+    const candidates = await User.find({
+      campusId: req.campus._id,
+      _id: { $nin: exclude },
+      isSuspended: false,
+      openToInvites: { $ne: false },
+      ...(required.length ? { skills: { $in: required } } : {}),
+    })
+      .select("name branch year skills bio availability experienceLevel github")
+      .limit(300)
+      .lean();
+
+    const suggestions = candidates
+      .map((u) => {
+        const matched = required.filter((s) => (u.skills || []).includes(s));
+        const skillScore = required.length ? matched.length / required.length : 0.5;
+        const hours = u.availability?.hoursPerWeek || 0;
+        const availabilityScore = hours >= 10 ? 1 : hours >= 5 ? 0.6 : hours > 0 ? 0.3 : 0.2;
+        const matchScore = Math.round((skillScore * 0.8 + availabilityScore * 0.2) * 100);
+        return {
+          user: u,
+          matchScore,
+          matchedSkills: matched,
+          missingSkills: required.filter((s) => !matched.includes(s)),
+        };
+      })
+      .sort((a, b) => b.matchScore - a.matchScore)
+      .slice(0, 12);
+
+    res.json({ suggestions, spotsLeft: Math.max(0, project.teamSize - filledSpots(project)) });
+  } catch (error) {
+    console.error("GET /projects/:id/suggested-members error:", error);
+    res.status(500).json({ message: "Failed to load suggestions" });
+  }
+});
+
+// ── Invitations (owner only) ───────────────────────────────────────────────
+router.get("/:id/invitations", async (req, res) => {
+  try {
+    if (req.projectMeta.creatorId.toString() !== req.dbUser._id.toString()) {
+      return res.status(403).json({ message: "Only the owner can view invitations" });
+    }
+    const invitations = await Invitation.find({ projectId: req.params.id })
+      .populate("inviteeId", "name branch year skills")
+      .sort({ createdAt: -1 })
+      .lean();
+    res.json({ invitations });
+  } catch (error) {
+    console.error("GET /projects/:id/invitations error:", error);
+    res.status(500).json({ message: "Failed to load invitations" });
+  }
+});
+
+router.post("/:id/invitations", async (req, res) => {
+  try {
+    const project = await Project.findById(req.params.id);
+    if (project.creatorId.toString() !== req.dbUser._id.toString()) {
+      return res.status(403).json({ message: "Only the owner can invite members" });
+    }
+    if (project.approvalStatus !== "approved") {
+      return res.status(400).json({ message: "Invites open once your project is approved" });
+    }
+    if (!project.isOpen || filledSpots(project) >= project.teamSize) {
+      return res.status(400).json({ message: "Your team is already full" });
+    }
+
+    const { inviteeId } = req.body;
+    if (!isValidObjectId(inviteeId)) return res.status(400).json({ message: "Invalid student" });
+
+    const invitee = await User.findOne({ _id: inviteeId, campusId: req.campus._id, isSuspended: false });
+    if (!invitee) return res.status(404).json({ message: "Student not found on your campus" });
+    if (invitee.openToInvites === false) {
+      return res.status(400).json({ message: "This student isn't accepting invitations" });
+    }
+    if (project.members.map(String).includes(inviteeId)) {
+      return res.status(400).json({ message: "Already a team member" });
+    }
+
+    let invitation;
+    try {
+      invitation = await Invitation.create({
+        projectId: project._id,
+        inviterId: req.dbUser._id,
+        inviteeId: invitee._id,
+        message: cleanString(req.body.message, 500),
+      });
+    } catch (err) {
+      if (err.code === 11000) return res.status(409).json({ message: "Already invited" });
+      throw err;
+    }
+
+    await createNotification({
+      recipientId: invitee._id,
+      senderId: req.dbUser._id,
+      type: "invitation_received",
+      title: "You're invited to a team ✨",
+      message: `${req.dbUser.name} invited you to join "${project.title}"`,
+      link: `/projects/${project._id}`,
+      projectId: project._id,
+    });
+
+    res.status(201).json({ invitation });
+  } catch (error) {
+    console.error("POST /projects/:id/invitations error:", error);
+    res.status(500).json({ message: "Failed to send invitation" });
+  }
+});
+
+router.delete("/:id/invitations/:invitationId", async (req, res) => {
+  try {
+    if (req.projectMeta.creatorId.toString() !== req.dbUser._id.toString()) {
+      return res.status(403).json({ message: "Only the owner can cancel invitations" });
+    }
+    if (!isValidObjectId(req.params.invitationId)) return res.status(400).json({ message: "Invalid invitation" });
+    const inv = await Invitation.findOneAndUpdate(
+      { _id: req.params.invitationId, projectId: req.params.id, status: "pending" },
+      { status: "cancelled" },
+      { new: true }
+    );
+    if (!inv) return res.status(404).json({ message: "Invitation not found" });
+    res.json({ invitation: inv });
+  } catch (error) {
+    console.error("DELETE invitation error:", error);
+    res.status(500).json({ message: "Failed to cancel invitation" });
+  }
+});
+
 // ── Delete project (owner only, cascades all related data) ─────────────────
 router.delete("/:id", async (req, res) => {
   try {
@@ -785,6 +1049,7 @@ router.delete("/:id", async (req, res) => {
     // Cascade delete: requests, tasks, milestones, resources, activities, meetings, conversation & messages
     await Promise.all([
       JoinRequest.deleteMany({ projectId }),
+      Invitation.deleteMany({ projectId }),
       Task.deleteMany({ projectId }),
       Milestone.deleteMany({ projectId }),
       Resource.deleteMany({ projectId }),

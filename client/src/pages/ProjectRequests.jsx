@@ -6,6 +6,7 @@ import Loader from "../components/Loader.jsx";
 import EmptyState from "../components/EmptyState.jsx";
 import SkillBadges from "../components/SkillBadges.jsx";
 import { getSkillMatch } from "../utils/skillMatch.js";
+import { safeUrl } from "../utils/safeUrl.js";
 
 export default function ProjectRequests() {
   const { id } = useParams();
@@ -165,7 +166,7 @@ export default function ProjectRequests() {
                     <div className="mt-3 flex gap-3 border-t border-slate-100 pt-3">
                       {student.github && (
                         <a
-                          href={student.github}
+                          href={safeUrl(student.github)}
                           target="_blank"
                           rel="noreferrer"
                           className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 transition-colors"
@@ -176,7 +177,7 @@ export default function ProjectRequests() {
                       )}
                       {student.linkedin && (
                         <a
-                          href={student.linkedin}
+                          href={safeUrl(student.linkedin)}
                           target="_blank"
                           rel="noreferrer"
                           className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 transition-colors"

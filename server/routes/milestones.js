@@ -1,4 +1,5 @@
 import express from "express";
+import { isValidObjectId } from "../utils/validation.js";
 import Milestone from "../models/Milestone.js";
 import Project from "../models/Project.js";
 import { logActivity } from "../utils/activity.js";
@@ -6,6 +7,12 @@ import { createNotification } from "../utils/notifications.js";
 import { getIO } from "../socket.js";
 
 const router = express.Router();
+
+// Malformed ids -> 400 instead of a Mongoose CastError surfacing as 500
+router.param("id", (req, res, next, value) => {
+  if (!isValidObjectId(value)) return res.status(400).json({ message: "Invalid id" });
+  next();
+});
 
 async function getAuthorizedProject(projectId, userId) {
   const project = await Project.findById(projectId);
@@ -123,6 +130,7 @@ router.put("/:id", async (req, res) => {
     if (dueDate !== undefined) {
       const due = new Date(dueDate);
       if (isNaN(due.getTime())) return res.status(400).json({ message: "Invalid due date" });
+      if (+due !== +milestone.dueDate) milestone.reminders = { dueSoonAt: null };
       milestone.dueDate = due;
     }
     if (status !== undefined) {

@@ -54,6 +54,9 @@ const meetingSchema = new mongoose.Schema(
       enum: ["scheduled", "ongoing", "completed", "cancelled"],
       default: "scheduled",
     },
+    // Absolute start instant (computed from date + startTime + timeZone) for reminders
+    startsAt: { type: Date, default: null, index: true },
+    reminderSentAt: { type: Date, default: null },
     googleEventId: {
       type: String,
       default: "",

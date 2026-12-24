@@ -15,6 +15,8 @@ import {
 import api from "../api/client.js";
 import EmptyState from "../components/EmptyState.jsx";
 import Loader from "../components/Loader.jsx";
+import { AnnouncementsFeed, InvitationsPanel } from "../components/DashboardWidgets.jsx";
+import { useCampus } from "../context/CampusContext.jsx";
 
 const statusStyles = {
   pending: "bg-amber-50 text-amber-700 border-amber-200",
@@ -23,6 +25,7 @@ const statusStyles = {
 };
 
 export default function Dashboard() {
+  const { campus } = useCampus();
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -71,32 +74,41 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-8">
-      {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="text-xs font-bold uppercase tracking-wider text-indigo-600">Overview</p>
-          <h1 className="mt-1 text-2xl font-bold text-slate-900 sm:text-3xl">
-            Welcome back, {name} 👋
-          </h1>
-          <p className="mt-1 text-sm text-slate-500">
-            Collaborate on your teams, track assignments, and view project updates.
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
-          <Link
-            to="/chat"
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            <MessageSquare size={15} /> Team Chat
-          </Link>
-          <Link
-            to="/projects/create"
-            className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-indigo-700 transition-colors shadow-sm shadow-indigo-200"
-          >
-            <Plus size={16} /> New Project
-          </Link>
+      {/* Hero */}
+      <div className="brand-gradient relative overflow-hidden rounded-3xl p-6 text-white shadow-glow sm:p-8">
+        <div className="pointer-events-none absolute -right-16 -top-20 h-64 w-64 rounded-full bg-white/10 blur-2xl" />
+        <div className="pointer-events-none absolute -bottom-24 left-1/3 h-56 w-56 rounded-full bg-white/10 blur-2xl" />
+        <div className="relative flex flex-wrap items-end justify-between gap-6">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wider text-white/75">{campus?.name || "Overview"}</p>
+            <h1 className="mt-1 text-2xl font-extrabold tracking-tight sm:text-3xl">Welcome back, {name} 👋</h1>
+            <p className="mt-1 max-w-xl text-sm text-white/80">
+              {tasksOverdue > 0
+                ? `You have ${tasksOverdue} overdue task${tasksOverdue > 1 ? "s" : ""} — let's get them done.`
+                : totalPending > 0
+                ? `${totalPending} student${totalPending > 1 ? "s want" : " wants"} to join your projects.`
+                : "Find teammates, ship projects and build your portfolio."}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/projects"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 px-3.5 py-2.5 text-xs font-semibold text-white ring-1 ring-white/30 backdrop-blur hover:bg-white/25"
+            >
+              <Sparkles size={15} /> Discover projects
+            </Link>
+            <Link
+              to="/projects/create"
+              className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs font-bold text-brand-700 shadow-sm hover:bg-brand-50"
+            >
+              <Plus size={16} /> New project
+            </Link>
+          </div>
         </div>
       </div>
+
+      <InvitationsPanel onChanged={() => api.get("/users/me/dashboard").then((res) => setData(res.data)).catch(() => {})} />
+      <AnnouncementsFeed />
 
       {/* Metrics Grid */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

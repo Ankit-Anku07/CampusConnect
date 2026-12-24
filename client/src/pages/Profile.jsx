@@ -4,6 +4,7 @@ import { ExternalLink, FolderKanban, Github, Linkedin, Pencil, Users, Award, Boo
 import api from "../api/client.js";
 import Loader from "../components/Loader.jsx";
 import SkillBadges from "../components/SkillBadges.jsx";
+import { safeUrl } from "../utils/safeUrl.js";
 
 export default function Profile() {
   const [user, setUser] = useState(null);
@@ -121,7 +122,7 @@ export default function Profile() {
           {user.github && (
             <a
               className="inline-flex items-center gap-1.5 text-indigo-600 hover:text-indigo-800"
-              href={user.github}
+              href={safeUrl(user.github)}
               target="_blank"
               rel="noreferrer"
             >
@@ -131,7 +132,7 @@ export default function Profile() {
           {user.linkedin && (
             <a
               className="inline-flex items-center gap-1.5 text-indigo-600 hover:text-indigo-800"
-              href={user.linkedin}
+              href={safeUrl(user.linkedin)}
               target="_blank"
               rel="noreferrer"
             >

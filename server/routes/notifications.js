@@ -1,7 +1,14 @@
 import express from "express";
+import { isValidObjectId } from "../utils/validation.js";
 import Notification from "../models/Notification.js";
 
 const router = express.Router();
+
+// Malformed ids -> 400 instead of a Mongoose CastError surfacing as 500
+router.param("id", (req, res, next, value) => {
+  if (!isValidObjectId(value)) return res.status(400).json({ message: "Invalid id" });
+  next();
+});
 
 // ── GET /api/notifications ─────────────────────────────────────────────────
 router.get("/", async (req, res) => {

@@ -4,10 +4,21 @@ import Project from "../models/Project.js";
 import { logActivity } from "../utils/activity.js";
 import { createNotification } from "../utils/notifications.js";
 import { getIO } from "../socket.js";
+import { isSafeHttpUrl, isValidObjectId } from "../utils/validation.js";
+import { isValidTimeZone, zonedTimeToUtc } from "../services/time.js";
+
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 const router = express.Router();
 
+// Malformed ids -> 400 instead of a Mongoose CastError surfacing as 500
+router.param("id", (req, res, next, value) => {
+  if (!isValidObjectId(value)) return res.status(400).json({ message: "Invalid id" });
+  next();
+});
+
 async function getAuthorizedProject(projectId, userId) {
+  if (!isValidObjectId(projectId)) return null;
   const project = await Project.findById(projectId);
   if (!project) return null;
   const isMember = project.members.some(
@@ -56,7 +67,7 @@ router.post("/project/:projectId", async (req, res) => {
       isManualLink = true,
     } = req.body;
 
-    if (!title || !title.trim()) {
+    if (typeof title !== "string" || !title.trim()) {
       return res.status(400).json({ message: "Meeting title is required" });
     }
 
@@ -64,17 +75,18 @@ router.post("/project/:projectId", async (req, res) => {
       return res.status(400).json({ message: "Meeting date is required" });
     }
 
-    if (!startTime || !startTime.trim()) {
-      return res.status(400).json({ message: "Start time is required" });
+    if (typeof startTime !== "string" || !TIME_RE.test(startTime.trim())) {
+      return res.status(400).json({ message: "Start time must be in HH:MM format" });
     }
 
-    if (!meetUrl || !meetUrl.trim()) {
+    if (typeof meetUrl !== "string" || !meetUrl.trim()) {
       return res.status(400).json({ message: "Google Meet link is required" });
     }
 
     const cleanUrl = meetUrl.trim();
     // Validate that it looks like a valid URL and contains meet.google.com or a valid meeting URL
-    if (!/^https?:\/\/(meet\.google\.com\/[a-zA-Z0-9\-]+|.*)$/i.test(cleanUrl)) {
+    // (The old regex ended in "|.*", so it matched any http(s) string anyway.)
+    if (!isSafeHttpUrl(cleanUrl)) {
       return res.status(400).json({ message: "Please provide a valid Google Meet link (e.g. https://meet.google.com/abc-defg-hij)" });
     }
 
@@ -85,12 +97,14 @@ router.post("/project/:projectId", async (req, res) => {
 
     const meeting = await Meeting.create({
       projectId: project._id,
-      title: title.trim(),
-      description: description.trim(),
+      title: title.trim().slice(0, 200),
+      description: String(description || "").trim().slice(0, 2000),
       date: meetingDate,
       startTime: startTime.trim(),
       duration: Math.min(480, Math.max(5, parseInt(duration, 10) || 30)),
-      timeZone: timeZone || "UTC",
+      timeZone: isValidTimeZone(timeZone) ? timeZone : "UTC",
+      // Absolute start instant so "starts in 1 hour" reminders fire at the right moment
+      startsAt: zonedTimeToUtc(meetingDate, startTime.trim(), isValidTimeZone(timeZone) ? timeZone : "UTC"),
       meetUrl: cleanUrl,
       isManualLink: Boolean(isManualLink),
       organizerId: req.dbUser._id,
@@ -152,21 +166,47 @@ router.put("/:id", async (req, res) => {
 
     const isOwner = project.creatorId.toString() === req.dbUser._id.toString();
     const isOrganizer = meeting.organizerId.toString() === req.dbUser._id.toString();
+    const isMember = project.members.some((m) => m.toString() === req.dbUser._id.toString());
 
-    if (!isOwner && !isOrganizer) {
+    // An organizer who has since left/been removed should no longer edit team meetings
+    if (!isOwner && !(isOrganizer && isMember)) {
       return res.status(403).json({ message: "Only the meeting organizer or project owner can edit this meeting" });
     }
 
     const { title, description, date, startTime, duration, meetUrl, status } = req.body;
 
-    if (title !== undefined) meeting.title = title.trim();
-    if (description !== undefined) meeting.description = description.trim();
-    if (date !== undefined) meeting.date = new Date(date);
-    if (startTime !== undefined) meeting.startTime = startTime.trim();
-    if (duration !== undefined) meeting.duration = Number(duration) || 30;
-    if (meetUrl !== undefined) meeting.meetUrl = meetUrl.trim();
+    // SECURITY/BUG FIX: the edit route skipped all validation — an invalid date
+    // crashed later renders, and meetUrl could be set to "javascript:...".
+    if (title !== undefined) {
+      if (typeof title !== "string" || !title.trim()) return res.status(400).json({ message: "Title cannot be empty" });
+      meeting.title = title.trim().slice(0, 200);
+    }
+    if (description !== undefined) meeting.description = String(description || "").trim().slice(0, 2000);
+    if (date !== undefined) {
+      const d = new Date(date);
+      if (isNaN(d.getTime())) return res.status(400).json({ message: "Invalid meeting date format" });
+      meeting.date = d;
+    }
+    if (startTime !== undefined) {
+      if (typeof startTime !== "string" || !TIME_RE.test(startTime.trim())) {
+        return res.status(400).json({ message: "Start time must be in HH:MM format" });
+      }
+      meeting.startTime = startTime.trim();
+    }
+    if (duration !== undefined) meeting.duration = Math.min(480, Math.max(5, parseInt(duration, 10) || 30));
+    if (meetUrl !== undefined) {
+      if (!isSafeHttpUrl(meetUrl)) return res.status(400).json({ message: "Meeting link must be a valid http(s) URL" });
+      meeting.meetUrl = meetUrl.trim();
+    }
     if (status !== undefined && ["scheduled", "ongoing", "completed", "cancelled"].includes(status)) {
       meeting.status = status;
+    }
+    if (req.body.timeZone !== undefined && isValidTimeZone(req.body.timeZone)) {
+      meeting.timeZone = req.body.timeZone;
+    }
+    if (date !== undefined || startTime !== undefined || req.body.timeZone !== undefined) {
+      meeting.startsAt = zonedTimeToUtc(meeting.date, meeting.startTime, meeting.timeZone);
+      meeting.reminderSentAt = null; // rescheduled -> remind again
     }
 
     await meeting.save();

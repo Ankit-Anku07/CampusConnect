@@ -23,6 +23,8 @@ import {
 import api from "../api/client.js";
 import Loader from "../components/Loader.jsx";
 import { getSocket } from "../socket.js";
+import { safeUrl } from "../utils/safeUrl.js";
+import MentionInput, { MentionText, encodeMentions, mentionsToPlain } from "../components/MentionInput.jsx";
 
 export default function ChatPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -229,7 +231,7 @@ export default function ChatPage() {
 
     try {
       const payload = {
-        text: inputText.trim(),
+        text: encodeMentions(inputText.trim(), activeConv.participants || []),
         attachments: attachmentsList,
         replyTo: replyingTo?._id || null,
       };
@@ -257,7 +259,7 @@ export default function ChatPage() {
   async function saveEditMessage(id) {
     if (!editText.trim()) return;
     try {
-      const res = await api.put(`/conversations/messages/${id}`, { text: editText.trim() });
+      const res = await api.put(`/conversations/messages/${id}`, { text: encodeMentions(editText.trim(), activeConv?.participants || []) });
       setMessages((prev) => prev.map((m) => (m._id === id ? res.data.message : m)));
       setEditingMessageId(null);
       setEditText("");
@@ -711,7 +713,7 @@ export default function ChatPage() {
                               msg.isDeleted ? "italic opacity-60" : ""
                             }`}
                           >
-                            {msg.text}
+                            <MentionText text={msg.text || ""} meId={me?._id} />
                           </p>
                         )}
 
@@ -721,7 +723,7 @@ export default function ChatPage() {
                             {msg.attachments.map((att, idx) => (
                               <a
                                 key={idx}
-                                href={att.url}
+                                href={safeUrl(att.url)}
                                 target="_blank"
                                 rel="noreferrer"
                                 className={`flex items-center gap-2 rounded-lg p-1.5 text-xs underline underline-offset-2 ${
@@ -759,7 +761,7 @@ export default function ChatPage() {
                                 <button
                                   onClick={() => {
                                     setEditingMessageId(msg._id);
-                                    setEditText(msg.text);
+                                    setEditText(mentionsToPlain(msg.text));
                                   }}
                                   className="text-[10px] flex items-center gap-1 text-indigo-200 hover:text-white"
                                   title="Edit"
@@ -851,12 +853,14 @@ export default function ChatPage() {
                   <Paperclip size={18} />
                 </button>
 
-                <input
-                  type="text"
-                  placeholder="Type message to the team... (press Enter to send)"
+                <MentionInput
+                  placeholder={activeConv?.type === "project" ? "Message the team… type @ to mention someone" : "Type a message… (Enter to send)"}
                   value={inputText}
+                  onValueChange={setInputText}
                   onChange={handleInputChange}
-                  className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm outline-none focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-100 transition-all"
+                  members={activeConv?.participants || []}
+                  meId={me?._id}
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm outline-none focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-100 transition-all"
                 />
 
                 <button

@@ -12,6 +12,8 @@ import {
   AlertCircle,
 } from "lucide-react";
 import api from "../api/client.js";
+import { safeUrl } from "../utils/safeUrl.js";
+import MentionInput, { MentionText, encodeMentions } from "./MentionInput.jsx";
 
 const STATUS_OPTIONS = [
   { value: "backlog", label: "Backlog" },
@@ -131,7 +133,7 @@ export default function TaskModal({
 
     setSubmittingComment(true);
     try {
-      const res = await api.post(`/tasks/${task._id}/comments`, { text: commentText.trim() });
+      const res = await api.post(`/tasks/${task._id}/comments`, { text: encodeMentions(commentText.trim(), members) });
       setComments((prev) => [...prev, res.data.comment]);
       setCommentText("");
     } catch (err) {
@@ -307,7 +309,7 @@ export default function TaskModal({
                     className="flex items-center justify-between rounded-xl bg-slate-50 p-2 text-xs border border-slate-100"
                   >
                     <a
-                      href={att.url}
+                      href={safeUrl(att.url)}
                       target="_blank"
                       rel="noreferrer"
                       className="text-indigo-600 hover:underline truncate max-w-sm"
@@ -377,7 +379,7 @@ export default function TaskModal({
                           })}
                         </span>
                       </div>
-                      <p className="text-slate-700">{c.text}</p>
+                      <p className="text-slate-700"><MentionText text={c.text || ""} /></p>
                     </div>
                   ))
                 )}
@@ -385,12 +387,13 @@ export default function TaskModal({
 
               {/* Add comment input */}
               <div className="flex gap-2">
-                <input
-                  type="text"
-                  placeholder="Leave a comment or update on this task..."
+                <MentionInput
+                  placeholder="Comment… type @ to mention a teammate"
                   value={commentText}
-                  onChange={(e) => setCommentText(e.target.value)}
-                  className="flex-1 rounded-xl border border-slate-200 p-2 text-xs outline-none focus:border-indigo-400"
+                  onValueChange={setCommentText}
+                  onSubmit={handleAddComment}
+                  members={members}
+                  className="rounded-xl border border-slate-200 p-2 text-xs outline-none focus:border-indigo-400"
                 />
                 <button
                   type="button"

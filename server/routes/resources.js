@@ -3,12 +3,20 @@ import Resource from "../models/Resource.js";
 import Project from "../models/Project.js";
 import { logActivity } from "../utils/activity.js";
 import { getIO } from "../socket.js";
+import { isSafeHttpUrl, isValidObjectId } from "../utils/validation.js";
 
 const router = express.Router();
+
+// Malformed ids -> 400 instead of a Mongoose CastError surfacing as 500
+router.param("id", (req, res, next, value) => {
+  if (!isValidObjectId(value)) return res.status(400).json({ message: "Invalid id" });
+  next();
+});
 
 const VALID_TYPES = ["github", "docs", "figma", "demo", "api", "other"];
 
 async function getAuthorizedProject(projectId, userId) {
+  if (!isValidObjectId(projectId)) return null;
   const project = await Project.findById(projectId);
   if (!project) return null;
   const isMember = project.members.some(
@@ -48,26 +56,24 @@ router.post("/project/:projectId", async (req, res) => {
 
     const { title, description = "", url, type = "other" } = req.body;
 
-    if (!title || !title.trim()) {
+    if (typeof title !== "string" || !title.trim()) {
       return res.status(400).json({ message: "Resource title is required" });
     }
-    if (!url || !url.trim()) {
+    if (typeof url !== "string" || !url.trim()) {
       return res.status(400).json({ message: "Resource URL is required" });
     }
 
-    // Basic URL validation
-    try {
-      new URL(url.trim());
-    } catch {
-      return res.status(400).json({ message: "Invalid resource URL format" });
+    // SECURITY: new URL() alone accepts "javascript:alert(1)" — require http(s)
+    if (!isSafeHttpUrl(url)) {
+      return res.status(400).json({ message: "Resource URL must start with http:// or https://" });
     }
 
     const resourceType = VALID_TYPES.includes(type) ? type : "other";
 
     const resource = await Resource.create({
       projectId: project._id,
-      title: title.trim(),
-      description: description.trim(),
+      title: title.trim().slice(0, 200),
+      description: String(description || "").trim().slice(0, 1000),
       url: url.trim(),
       type: resourceType,
       uploadedById: req.dbUser._id,

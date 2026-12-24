@@ -4,6 +4,7 @@ const commentSchema = new mongoose.Schema(
   {
     userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
     text: { type: String, required: true, trim: true },
+    mentions: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
   },
   { timestamps: true }
 );
@@ -48,6 +49,11 @@ const taskSchema = new mongoose.Schema(
     dueDate: { type: Date, default: null, index: true },
     labels: { type: [String], default: [] },
     order: { type: Number, default: 0 },
+    // When reminder emails/notifications were sent (reset when the due date changes)
+    reminders: {
+      dueSoonAt: { type: Date, default: null },
+      overdueAt: { type: Date, default: null },
+    },
     comments: [commentSchema],
     attachments: [attachmentSchema],
     activity: [activitySchema],

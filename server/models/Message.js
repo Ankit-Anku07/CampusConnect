@@ -15,6 +15,7 @@ const messageSchema = new mongoose.Schema(
     senderId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
     text: { type: String, default: "" },
     attachments: [attachmentSchema],
+    mentions: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
     replyTo: { type: mongoose.Schema.Types.ObjectId, ref: "Message", default: null },
     isEdited: { type: Boolean, default: false },
     isDeleted: { type: Boolean, default: false },

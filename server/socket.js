@@ -2,51 +2,32 @@ import { Server as SocketIOServer } from "socket.io";
 import User from "./models/User.js";
 import Project from "./models/Project.js";
 import Conversation from "./models/Conversation.js";
+import { verifySessionToken } from "./middleware/requireDbUser.js";
+import { corsOriginCallback } from "./utils/origins.js";
 
 let io = null;
 
-function resolveClerkUserIdFromToken(token) {
-  if (!token) return null;
-  try {
-    const raw = token.startsWith("Bearer ") ? token.split(" ")[1] : token;
-    const parts = raw.split(".");
-    if (parts.length >= 2) {
-      const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-      const payload = JSON.parse(Buffer.from(base64, "base64").toString("utf8"));
-      return payload.sub || null;
-    }
-  } catch {
-    // ignore
-  }
-  return null;
-}
-
-export function initSocket(httpServer, allowedOrigins) {
+export function initSocket(httpServer) {
   io = new SocketIOServer(httpServer, {
     cors: {
-      origin: (origin, callback) => {
-        if (!origin) return callback(null, true);
-        const clean = origin.trim().replace(/\/+$/, "");
-        if (
-          allowedOrigins.includes(clean) ||
-          clean.endsWith(".vercel.app") ||
-          clean.includes("localhost")
-        ) {
-          return callback(null, true);
-        }
-        return callback(new Error("Not allowed by CORS"));
-      },
+      origin: corsOriginCallback,
       credentials: true,
     },
   });
 
-  // Socket authentication middleware
+  // Socket authentication middleware — the token signature is verified by Clerk
   io.use(async (socket, next) => {
     try {
       const token =
         socket.handshake.auth?.token ||
         socket.handshake.headers?.authorization;
-      const clerkId = resolveClerkUserIdFromToken(token);
+
+      let clerkId = null;
+      try {
+        clerkId = await verifySessionToken(token);
+      } catch {
+        return next(new Error("Invalid or expired session token"));
+      }
 
       if (!clerkId) {
         return next(new Error("Authentication token required"));
@@ -55,6 +36,10 @@ export function initSocket(httpServer, allowedOrigins) {
       const user = await User.findOne({ clerkId });
       if (!user) {
         return next(new Error("User not found in database"));
+      }
+
+      if (user.isSuspended) {
+        return next(new Error("Account suspended"));
       }
 
       socket.dbUser = user;
@@ -68,6 +53,8 @@ export function initSocket(httpServer, allowedOrigins) {
     const userId = socket.dbUser._id.toString();
     // Join personal user room for direct notifications and messages
     socket.join(`user_${userId}`);
+    // Campus room for announcements / branding updates
+    if (socket.dbUser.campusId) socket.join(`campus_${socket.dbUser.campusId}`);
 
     // Join conversation room
     socket.on("join_conversation", async (conversationId) => {

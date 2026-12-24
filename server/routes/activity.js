@@ -1,8 +1,15 @@
 import express from "express";
+import { isValidObjectId } from "../utils/validation.js";
 import Activity from "../models/Activity.js";
 import Project from "../models/Project.js";
 
 const router = express.Router();
+
+// Malformed ids -> 400 instead of a Mongoose CastError surfacing as 500
+router.param("projectId", (req, res, next, value) => {
+  if (!isValidObjectId(value)) return res.status(400).json({ message: "Invalid projectId" });
+  next();
+});
 
 router.get("/project/:projectId", async (req, res) => {
   try {

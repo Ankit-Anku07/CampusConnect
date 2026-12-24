@@ -4,14 +4,44 @@ import Project from "../models/Project.js";
 import { logActivity } from "../utils/activity.js";
 import { createNotification } from "../utils/notifications.js";
 import { getIO } from "../socket.js";
+import { escapeRegex, isSafeHttpUrl, isValidObjectId } from "../utils/validation.js";
+import { allowedMentions, mentionsToPlain } from "../services/mentions.js";
+import { notifyMentions } from "../services/notifyMentions.js";
+
+// Only keep well-formed attachments with http(s) links (blocks javascript: URLs)
+function cleanAttachments(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((a) => a && isSafeHttpUrl(a.url))
+    .slice(0, 20)
+    .map((a) => ({ name: String(a.name || "Attachment").slice(0, 100), url: String(a.url).trim() }));
+}
+
+function cleanLabels(list) {
+  if (!Array.isArray(list)) return [];
+  return list.filter((l) => typeof l === "string").map((l) => l.trim().slice(0, 30)).filter(Boolean).slice(0, 10);
+}
+
+function parseOptionalDate(value) {
+  if (!value) return { ok: true, date: null };
+  const d = new Date(value);
+  return isNaN(d.getTime()) ? { ok: false } : { ok: true, date: d };
+}
 
 const router = express.Router();
+
+// Malformed ids -> 400 instead of a Mongoose CastError surfacing as 500
+router.param("id", (req, res, next, value) => {
+  if (!isValidObjectId(value)) return res.status(400).json({ message: "Invalid id" });
+  next();
+});
 
 const VALID_STATUSES = ["backlog", "todo", "in_progress", "in_review", "completed"];
 const VALID_PRIORITIES = ["low", "medium", "high", "critical"];
 
 // Helper to check if user is a member or owner of the project
 async function getAuthorizedProject(projectId, userId) {
+  if (!isValidObjectId(projectId)) return null;
   const project = await Project.findById(projectId);
   if (!project) return null;
   const isMember = project.members.some(
@@ -33,13 +63,14 @@ router.get("/my-tasks", async (req, res) => {
     if (priority && VALID_PRIORITIES.includes(priority)) {
       filter.priority = priority;
     }
-    if (projectId) {
+    if (projectId && isValidObjectId(projectId)) {
       filter.projectId = projectId;
     }
-    if (search) {
+    if (search && String(search).trim()) {
+      const safe = escapeRegex(String(search).trim().slice(0, 100));
       filter.$or = [
-        { title: { $regex: String(search), $options: "i" } },
-        { description: { $regex: String(search), $options: "i" } },
+        { title: { $regex: safe, $options: "i" } },
+        { description: { $regex: safe, $options: "i" } },
       ];
     }
 
@@ -98,8 +129,14 @@ router.post("/project/:projectId", async (req, res) => {
       attachments = [],
     } = req.body;
 
-    if (!title || !title.trim()) {
+    if (typeof title !== "string" || !title.trim()) {
       return res.status(400).json({ message: "Task title is required" });
+    }
+
+    const start = parseOptionalDate(startDate);
+    const due = parseOptionalDate(dueDate);
+    if (!start.ok || !due.ok) {
+      return res.status(400).json({ message: "Invalid start or due date" });
     }
 
     if (!VALID_STATUSES.includes(status)) {
@@ -127,16 +164,16 @@ router.post("/project/:projectId", async (req, res) => {
 
     const task = await Task.create({
       projectId: project._id,
-      title: title.trim(),
-      description: description.trim(),
+      title: title.trim().slice(0, 200),
+      description: String(description || "").trim().slice(0, 5000),
       status,
       priority,
       assigneeId: assigneeId || null,
       creatorId: req.dbUser._id,
-      startDate: startDate ? new Date(startDate) : null,
-      dueDate: dueDate ? new Date(dueDate) : null,
-      labels: Array.isArray(labels) ? labels : [],
-      attachments: Array.isArray(attachments) ? attachments : [],
+      startDate: start.date,
+      dueDate: due.date,
+      labels: cleanLabels(labels),
+      attachments: cleanAttachments(attachments),
       order: taskCount,
       activity: [
         {
@@ -241,10 +278,10 @@ router.put("/:id", async (req, res) => {
     const previousAssignee = task.assigneeId ? task.assigneeId.toString() : null;
 
     if (title !== undefined) {
-      if (!title.trim()) return res.status(400).json({ message: "Title cannot be empty" });
-      task.title = title.trim();
+      if (typeof title !== "string" || !title.trim()) return res.status(400).json({ message: "Title cannot be empty" });
+      task.title = title.trim().slice(0, 200);
     }
-    if (description !== undefined) task.description = description.trim();
+    if (description !== undefined) task.description = String(description || "").trim().slice(0, 5000);
 
     if (status !== undefined) {
       if (!VALID_STATUSES.includes(status)) {
@@ -268,6 +305,9 @@ router.put("/:id", async (req, res) => {
         if (!isMember) {
           return res.status(400).json({ message: "Assignee must be a member of the project" });
         }
+        if (String(task.assigneeId) !== String(assigneeId)) {
+          task.reminders = { dueSoonAt: null, overdueAt: null }; // new assignee gets their own reminders
+        }
         task.assigneeId = assigneeId;
       } else {
         task.assigneeId = null;
@@ -275,16 +315,23 @@ router.put("/:id", async (req, res) => {
     }
 
     if (startDate !== undefined) {
-      task.startDate = startDate ? new Date(startDate) : null;
+      const parsed = parseOptionalDate(startDate);
+      if (!parsed.ok) return res.status(400).json({ message: "Invalid start date" });
+      task.startDate = parsed.date;
     }
     if (dueDate !== undefined) {
-      task.dueDate = dueDate ? new Date(dueDate) : null;
+      const parsed = parseOptionalDate(dueDate);
+      if (!parsed.ok) return res.status(400).json({ message: "Invalid due date" });
+      if (+(parsed.date || 0) !== +(task.dueDate || 0)) {
+        task.reminders = { dueSoonAt: null, overdueAt: null }; // new deadline -> remind again
+      }
+      task.dueDate = parsed.date;
     }
     if (labels !== undefined && Array.isArray(labels)) {
-      task.labels = labels;
+      task.labels = cleanLabels(labels);
     }
     if (attachments !== undefined && Array.isArray(attachments)) {
-      task.attachments = attachments;
+      task.attachments = cleanAttachments(attachments);
     }
     if (order !== undefined) {
       task.order = Number(order) || 0;
@@ -405,7 +452,7 @@ router.delete("/:id", async (req, res) => {
 router.post("/:id/comments", async (req, res) => {
   try {
     const { text } = req.body;
-    if (!text || !text.trim()) {
+    if (typeof text !== "string" || !text.trim()) {
       return res.status(400).json({ message: "Comment text is required" });
     }
 
@@ -419,9 +466,12 @@ router.post("/:id/comments", async (req, res) => {
       return res.status(403).json({ message: "You are not authorized to comment on this task" });
     }
 
+    const commentText = text.trim().slice(0, 2000);
+    const mentionIds = allowedMentions(commentText, project.members, req.dbUser._id);
     task.comments.push({
       userId: req.dbUser._id,
-      text: text.trim(),
+      text: commentText,
+      mentions: mentionIds,
     });
 
     await task.save();
@@ -432,14 +482,27 @@ router.post("/:id/comments", async (req, res) => {
 
     const newComment = populated.comments[populated.comments.length - 1];
 
-    // Notify assignee if assignee is not commenter
-    if (task.assigneeId && task.assigneeId.toString() !== req.dbUser._id.toString()) {
+    await notifyMentions({
+      mentionIds,
+      author: req.dbUser,
+      text: commentText,
+      contextTitle: `task "${task.title}"`,
+      link: `/projects/${project._id}?tab=tasks`,
+      projectId: project._id,
+    });
+
+    // Notify assignee if assignee is not commenter (and wasn't already pinged by a mention)
+    if (
+      task.assigneeId &&
+      task.assigneeId.toString() !== req.dbUser._id.toString() &&
+      !mentionIds.includes(task.assigneeId.toString())
+    ) {
       await createNotification({
         recipientId: task.assigneeId,
         senderId: req.dbUser._id,
         type: "project_updated",
         title: "New Comment on Task",
-        message: `${req.dbUser.name} commented on "${task.title}"`,
+        message: `${req.dbUser.name} commented on "${task.title}": ${mentionsToPlain(commentText).slice(0, 80)}`,
         link: `/projects/${project._id}`,
         projectId: project._id,
       });
